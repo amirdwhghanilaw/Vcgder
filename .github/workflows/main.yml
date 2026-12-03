@@ -1,0 +1,78 @@
+name: Build InfectioDx APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find or extract Android project
+        shell: bash
+        run: |
+          set -e
+          mkdir -p _work
+          ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" -not -path "./.git/*" | head -n 1)
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Extracting $ZIP_FILE ..."
+            unzip -qo "$ZIP_FILE" -d _work
+            SEARCH_DIR="_work"
+          else
+            SEARCH_DIR="."
+          fi
+          GRADLE_FILE=$(find "$SEARCH_DIR" -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -not -path "*/.git/*" | head -n 1)
+          if [ -z "$GRADLE_FILE" ]; then
+            echo "ERROR: settings.gradle(.kts) not found!"
+            exit 1
+          fi
+          PROJECT_DIR=$(dirname "$GRADLE_FILE")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Generate Release Keystore
+        shell: bash
+        run: |
+          KS_PATH="${{ github.workspace }}/release-keystore.jks"
+          keytool -genkeypair -v \
+            -keystore "$KS_PATH" \
+            -alias infectiodx \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass infectiodx2026 -keypass infectiodx2026 \
+            -dname "CN=InfectioDx, OU=Clinical, O=InfectioDx, L=Tehran, C=IR"
+          echo "KEYSTORE_FILE=$KS_PATH" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=infectiodx2026" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=infectiodx" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=infectiodx2026" >> "$GITHUB_ENV"
+
+      - name: Build Debug & Release APKs
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle assembleDebug assembleRelease --no-daemon
+
+      - name: Collect APKs
+        shell: bash
+        run: |
+          mkdir -p out-apks
+          cp "${PROJECT_DIR}/app/build/outputs/apk/release/app-release.apk" out-apks/InfectioDx-Release-Signed.apk
+          cp "${PROJECT_DIR}/app/build/outputs/apk/debug/app-debug.apk" out-apks/InfectioDx-Debug.apk
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: InfectioDx-APKs
+          path: out-apks/*.apk
